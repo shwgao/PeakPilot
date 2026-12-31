@@ -1,0 +1,8 @@
+cff-version: 1.2.0
+message: "If you use PeakPilot, cite the software version and the commit you used."
+title: PeakPilot
+type: software
+authors:
+  - name: PeakPilot contributors
+version: 0.1.0
+license: MIT

@@ -1,0 +1,32 @@
+[build-system]
+requires = ["setuptools>=77.0.3"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "peaktriage"
+version = "0.1.0"
+description = "PeakPilot: profile-guided reduction of peak GPU memory in PyTorch training"
+readme = "README.md"
+requires-python = ">=3.10"
+license = "MIT"
+license-files = ["LICENSE", "THIRD_PARTY_NOTICES.md"]
+dependencies = ["torch>=2.5,<2.6", "numpy>=1.24"]
+
+[project.optional-dependencies]
+examples = ["timm==1.0.26", "torchvision==0.20.1", "einops==0.8.2"]
+test = ["pytest>=8,<10"]
+conv = ["ninja>=1.11"]
+
+[project.scripts]
+peaktriage = "peaktriage.cli:main"
+
+[tool.setuptools.packages.find]
+include = ["peaktriage*"]
+
+[tool.setuptools.package-data]
+"peaktriage" = ["report.html"]
+"peaktriage.strategy.conv_algo" = ["*.cpp"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["."]

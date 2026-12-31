@@ -1,0 +1,6 @@
+include LICENSE THIRD_PARTY_NOTICES.md README.md CONTRIBUTING.md CITATION.cff requirements.txt
+recursive-include docs *.md *.html *.png
+recursive-include examples *.py
+recursive-include tests *.py
+recursive-include scripts *.py
+include .github/workflows/ci.yml

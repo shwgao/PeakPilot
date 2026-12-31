@@ -1,0 +1,447 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>PeakPilot report</title>
+<style>
+:root {
+  color-scheme: light;
+  --page: #f9f9f9; --surface: #ffffff; --ink: #191919; --ink-2: #666666; --grid: #e7e7e7; --axis: #c2c2c2;
+  --state: #c2c2c2; --kept: #257de0; --temporary: #f47230; --gradients: #00b894;
+  --wash: rgba(37, 125, 224, .10); --border: rgba(11, 11, 11, .10);
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    color-scheme: dark;
+    --page: #0b0b0b; --surface: #191919; --ink: #efefef; --ink-2: #9c9c9c; --grid: #303030; --axis: #474747;
+    --state: #5c5c5c; --kept: #338ced; --temporary: #e76624; --gradients: #00a888;
+    --wash: rgba(51, 140, 237, .16); --border: rgba(255, 255, 255, .10);
+  }
+}
+* { box-sizing: border-box; }
+body { margin: 0; background: var(--page); color: var(--ink); font: 15px/1.5 system-ui, -apple-system, "Segoe UI", sans-serif; }
+main { max-width: 1180px; margin: 0 auto; padding: 32px 24px 64px; }
+h1 { font-size: 26px; line-height: 1.25; margin: 0 0 4px; }
+h2 { font-size: 18px; margin: 0 0 4px; }
+h3 { font-size: 14px; margin: 0 0 6px; overflow-wrap: anywhere; }
+p { margin: 0 0 12px; max-width: 78ch; }
+code { font: 13px/1.4 ui-monospace, Menlo, Consolas, monospace; overflow-wrap: anywhere; }
+.quiet { color: var(--ink-2); }
+section { background: var(--surface); border: 1px solid var(--border); border-radius: 10px; padding: 20px; margin-top: 20px; }
+.tiles { display: grid; grid-template-columns: repeat(auto-fit, minmax(190px, 1fr)); gap: 12px; margin-top: 20px; }
+.tile { background: var(--surface); border: 1px solid var(--border); border-radius: 10px; padding: 14px 16px; }
+.tile b { display: block; font-size: 24px; font-weight: 600; line-height: 1.3; }
+.legend { display: flex; flex-wrap: wrap; gap: 4px 18px; margin: 0 0 10px; color: var(--ink-2); font-size: 13px; }
+.legend i { display: inline-block; width: 10px; height: 10px; border-radius: 2px; margin-right: 6px; }
+.legend i.dot { border-radius: 50%; }
+.legend i.ring { border-radius: 50%; border: 2px solid var(--ink-2); }
+.legend i.tick { height: 2px; width: 14px; vertical-align: middle; background: var(--ink-2); }
+.panels { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 440px), 1fr)); gap: 24px; }
+svg { display: block; width: 100%; overflow: visible; }
+svg text { font: 12px system-ui, -apple-system, "Segoe UI", sans-serif; fill: var(--ink-2); }
+svg text.strong { fill: var(--ink); font-weight: 600; }
+svg [tabindex]:focus-visible, button:focus-visible, tr:focus-visible { outline: 2px solid var(--kept); outline-offset: 2px; }
+#bar { position: sticky; top: 0; z-index: 2; display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; margin-top: 20px;
+  background: var(--surface); border: 1px solid var(--border); border-radius: 10px; padding: 10px 16px; }
+#bar strong { flex: 1 1 260px; }
+button { font: inherit; color: var(--ink); background: var(--surface); border: 1px solid var(--axis); border-radius: 6px; padding: 4px 12px; cursor: pointer; }
+button:hover:not(:disabled) { background: var(--wash); }
+button:disabled { color: var(--ink-2); cursor: default; opacity: .6; }
+.scroll { overflow-x: auto; }
+table { border-collapse: collapse; width: 100%; font-size: 14px; }
+th { text-align: left; font-weight: 600; font-size: 13px; color: var(--ink-2); vertical-align: bottom; }
+th.over { border-bottom: 0; padding-bottom: 0; }
+td.file { white-space: nowrap; }
+th, td { padding: 4px 12px 4px 0; border-bottom: 1px solid var(--grid); }
+.n { text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }
+#tree tbody tr, #steps tbody tr { cursor: pointer; }
+#tree tbody tr:hover, #steps tbody tr:hover, tr.on { background: var(--wash); }
+td.file code { overflow-wrap: normal; }
+#tree td:first-child { white-space: nowrap; }
+#tree button { border: 0; background: none; padding: 0; width: 18px; color: var(--ink-2); }
+.tag { display: inline-block; border: 1px solid var(--axis); border-radius: 999px; padding: 0 8px; margin-left: 6px; font-size: 12px; line-height: 18px; }
+.pair { width: 160px; min-width: 110px; }
+.pair div { height: 6px; border-radius: 0 3px 3px 0; margin: 2px 0; }
+dl { display: grid; grid-template-columns: max-content 1fr; gap: 6px 16px; margin: 0; }
+dt { font: 13px/1.6 ui-monospace, Menlo, Consolas, monospace; }
+dd { margin: 0; color: var(--ink-2); max-width: 78ch; }
+#tip { position: fixed; z-index: 3; pointer-events: none; display: none; background: var(--surface); border: 1px solid var(--axis);
+  border-radius: 8px; padding: 8px 12px; font-size: 13px; max-width: 340px; box-shadow: 0 4px 16px rgba(0, 0, 0, .16); }
+#tip div { display: flex; align-items: center; gap: 8px; }
+#tip i { width: 12px; height: 3px; border-radius: 2px; flex: none; }
+#tip .head { color: var(--ink-2); overflow-wrap: anywhere; }
+@media (max-width: 600px) { main { padding: 20px 12px 48px; } section { padding: 14px; } dl { grid-template-columns: 1fr; } #bar { position: static; } }
+</style>
+</head>
+<body>
+<main>
+  <h1 id="title"></h1>
+  <p class="quiet" id="about"></p>
+  <div class="tiles" id="tiles"></div>
+
+  <section>
+    <h2>1. The search, step by step</h2>
+    <p class="quiet">PeakPilot changes the model a little, measures it, and accepts the change only if the peak falls and the
+      model still trains the same. Select a step to see its memory and its execution tree below.</p>
+    <div class="legend" id="search-legend"></div>
+    <h3>Peak memory, MiB</h3>
+    <div id="peaks"></div>
+    <h3>Step time, ms</h3>
+    <div id="times"></div>
+  </section>
+
+  <div id="bar">
+    <button id="prev">Previous</button><button id="next">Next</button>
+    <strong id="step-title"></strong><span class="quiet" id="step-numbers"></span>
+  </div>
+  <section><p id="step-text" style="margin:0"></p></section>
+
+  <section>
+    <h2>2. Memory during one training step</h2>
+    <p class="quiet">The peak is the highest point of the curve. It decides whether the step fits on your GPU, so a rewrite helps
+      only if it lowers what is in memory at that moment. From left to right: memory operations in order, not time.
+      Click the curve to find the running module in the tree.</p>
+    <div class="legend" id="memory-legend"></div>
+    <div class="panels">
+      <div><h3>Original</h3><div id="before"></div></div>
+      <div><h3 id="after-title"></h3><div id="after"></div></div>
+    </div>
+    <h3 style="margin-top:16px">What fills the peak, MiB</h3>
+    <div class="scroll"><table id="at-peak" style="max-width:760px"></table></div>
+  </section>
+
+  <section>
+    <h2>3. Execution tree</h2>
+    <p class="quiet">The modules in the order they run. <b>Kept</b> is what a module leaves in memory for the backward pass;
+      <b>temporary</b> is what it needs only while it runs forward. Kept includes the modules inside it. Select a row to mark when it runs on the curves above:
+      forward, then backward.</p>
+    <p><button id="expand">Expand all</button> <button id="collapse">Collapse all</button></p>
+    <div class="scroll"><table id="tree"></table></div>
+  </section>
+
+  <section>
+    <h2>4. The rewrites</h2>
+    <dl id="glossary"></dl>
+  </section>
+
+  <section>
+    <h2>5. All steps</h2>
+    <div class="scroll"><table id="steps"></table></div>
+  </section>
+</main>
+<div id="tip" role="status"></div>
+
+<script>
+const DATA = /*DATA*/null;
+const KINDS = [["state", "Weights, optimizer state, inputs"], ["gradients", "Gradients"],
+               ["kept", "Kept for the backward pass"], ["temporary", "Temporary"]];
+const DOING = ["Forward", "Backward", "Recomputing", "Optimizer"];
+const REWRITES = {
+  checkpoint: "Does not keep the module's intermediate results. Computes them again when the backward pass needs them.",
+  sac: "Like checkpoint, but keeps the results of the expensive operations, so less has to be computed again.",
+  chunked: "Runs the module on N slices of the batch, one after another, so only one slice's memory is needed at a time.",
+  output_act_norm: "Normalization that keeps its output for the backward pass instead of its input. The output is often in memory anyway.",
+  mask_act: "Activation that keeps one bit per value for the backward pass instead of the whole tensor.",
+  index_pool: "Pooling that keeps the positions of the selected values instead of the whole input.",
+  conv_cap: "Limits the scratch memory a convolution may use.",
+};
+const OUTCOMES = {
+  accepted: "Accepted.", meets_target: "Accepted: it reaches this stage's target.", misses_target: "Accepted, but still above this stage's target.",
+  no_measured_gain: "Rejected: the peak did not fall enough.", no_improvement: "Rejected: the peak did not fall.",
+  shortlist_misses_target: "Rejected: it misses this stage's target.",
+  too_slow: "Rejected: too slow.", contract_failed: "Rejected: it did not train like the original.",
+  measure_failed: "Rejected: it did not run.", profile_failed: "Rejected: it could not be profiled.",
+};
+const $ = id => document.getElementById(id);
+const fmt = v => v == null ? "–" : Math.round(v).toLocaleString("en-US");
+const pct = v => (100 * v).toFixed(1) + "%";
+const plural = (n, word) => n + " " + word + (n === 1 ? "" : "s");
+const original = DATA.steps[0], tree = DATA.tree;
+const children = tree.map(() => []);
+tree.forEach((r, i) => { if (r[2] >= 0) children[r[2]].push(i); });
+let current = Math.max(0, DATA.steps.findIndex(s => s.returned));
+if (!DATA.steps.some(s => s.returned)) current = DATA.steps.length - 1;
+let marked = null;
+const open = new Set();
+
+function el(tag, attrs, ...kids) {
+  const svg = ["svg", "path", "line", "circle", "rect", "text", "g"].includes(tag);
+  const e = svg ? document.createElementNS("http://www.w3.org/2000/svg", tag) : document.createElement(tag);
+  for (const [k, v] of Object.entries(attrs || {})) if (v != null) e.setAttribute(k, v);
+  for (const k of kids) if (k != null) e.append(k);
+  return e;
+}
+const key = (cls, color, text) => el("span", {}, el("i", {class: cls, style: color ? `background:var(--${color})` : null}), text);
+
+// tooltip: rows are [color or null, value, label]
+function tip(event, head, rows) {
+  const t = $("tip"), box = event.currentTarget.getBoundingClientRect();
+  t.replaceChildren(el("div", {class: "head"}, head), ...rows.map(([color, value, label]) =>
+    el("div", {}, color ? el("i", {style: `background:var(--${color})`}) : null, el("b", {}, value), label)));
+  t.style.display = "block";
+  const x = event.clientX ?? box.left + box.width / 2, y = event.clientY ?? box.top;
+  t.style.left = Math.max(8, x + 16 + t.offsetWidth > innerWidth ? x - 16 - t.offsetWidth : x + 16) + "px";
+  t.style.top = Math.min(innerHeight - t.offsetHeight - 8, y + 16) + "px";
+}
+const hideTip = () => { $("tip").style.display = "none"; };
+
+function ticks(max, count) {
+  const raw = max / count, unit = 10 ** Math.floor(Math.log10(raw));
+  const step = [1, 2, 5, 10].map(m => m * unit).find(s => s >= raw);
+  return Array.from({length: Math.floor(max / step) + 1}, (_, i) => i * step);
+}
+
+// [[rewrite, path], ...] as "checkpoint on a, b and 3 more"
+function list(changes) {
+  const by = new Map();
+  for (const [name, path] of changes) by.set(name, [...(by.get(name) || []), path || "the model"]);
+  return [...by].map(([name, paths]) => `${name} on ${paths.slice(0, 3).join(", ")}` +
+    (paths.length > 3 ? ` and ${paths.length - 3} more` : "")).join("; ");
+}
+function title(s) {
+  if (s.kind === "original") return "The original model";
+  if (s.kind === "base") return "Start with the rewrites that cost almost no time";
+  if (s.kind === "backtrack") return "Go back and make room";
+  if (s.kind === "cleanup") return "Remove rewrites that no longer help";
+  const names = [...new Set(s.added.map(a => a[0]))];
+  return names.length ? "Try " + names.join(", ") : "Try another combination";
+}
+function story(s) {
+  if (s.kind === "original") return "Your model as you wrote it. Everything below is compared with this.";
+  const out = [];
+  if (s.kind === "base") out.push(s.added.length ? `Applied before the search, because each one costs little or no time: ${list(s.added)}.`
+    : "No rewrite was free for this model, so the search starts from the original.");
+  if (s.kind === "backtrack") out.push(`Nothing more could be added, so PeakPilot removed ${list(s.removed)} and continued from there. The peak goes up for now; the better program is not lost.`);
+  if (s.kind === "cleanup") out.push(`Some early rewrites sit inside modules that are now recomputed as a whole, so they save nothing. Removed: ${list(s.removed)}.`);
+  if (s.kind === "trial") {
+    if (s.added.length) out.push(`Added: ${list(s.added)}.`);
+    if (s.removed.length) out.push(`Replaced: ${list(s.removed)}.`);
+    if (s.predicted) out.push(`Predicted peak ${fmt(s.predicted)} MiB, measured ${fmt(s.peak)} MiB.`);
+  }
+  if (s.picked_up) out.push("Set aside at first, because the peak did not fall enough to count as a step. Checked and used at the end, because nothing better was found.");
+  else if (s.outcome) out.push(OUTCOMES[s.outcome] || s.outcome);
+  if (s.returned) out.push("This is the program PeakPilot returned.");
+  return out.join(" ");
+}
+
+function header() {
+  const last = DATA.steps.find(s => s.returned);
+  document.title = `PeakPilot report: ${DATA.model}`;
+  $("title").textContent = last ? `${DATA.model}: ${pct(last.peak / original.peak)} of the original peak memory` : `${DATA.model}: search not finished`;
+  $("about").textContent = `Batch size ${DATA.batch_size}, ${DATA.gpu}. ${plural(DATA.steps.length - 1, "program")} measured.`;
+  const tile = (label, value, note) => $("tiles").append(el("div", {class: "tile"}, el("span", {class: "quiet"}, label), el("b", {}, value), el("span", {class: "quiet"}, note)));
+  if (last) {
+    tile("Peak memory", `${fmt(last.peak)} MiB`, `was ${fmt(original.peak)} MiB`);
+    tile("Speed", pct(original.ms / last.ms), `${fmt(last.ms)} ms per step, was ${fmt(original.ms)}`);
+  }
+  if (DATA.budget && last) tile("Budget", last.peak <= DATA.budget ? "Met" : "Not met", `${fmt(DATA.budget)} MiB`);
+  if (DATA.error) tile("Search failed", "No result", DATA.error);
+  else if (DATA.unchanged) tile("Full check", "Unchanged", "Original model");
+  else if (DATA.check) tile("Full check", DATA.check.passed ? "Passed" : "Failed", DATA.check.steps ? `${DATA.check.steps} training steps against the original` : "");
+}
+
+function searchLegend() {
+  $("search-legend").replaceChildren(key("dot", "kept", "Accepted"), key("ring", null, "Rejected or set aside"), key("tick", null, "Predicted before measuring"));
+}
+function searchChart(box, field, height, extra) {
+  const W = box.clientWidth, L = 52, R = 90, T = 14, B = 24, n = DATA.steps.length;
+  const values = DATA.steps.flatMap(s => [s[field], extra ? s.predicted : null]).concat(extra ? DATA.budget : []).filter(v => v != null);
+  const max = Math.max(...values) * 1.06;
+  const x = i => L + (W - L - R) * (n > 1 ? i / (n - 1) : .5), y = v => T + (height - T - B) * (1 - v / max);
+  const svg = el("svg", {height, viewBox: `0 0 ${W} ${height}`});
+  for (const t of ticks(max, extra ? 5 : 3)) svg.append(el("line", {x1: L, x2: W - R, y1: y(t), y2: y(t), stroke: "var(--grid)"}),
+    el("text", {x: L - 8, y: y(t) + 4, "text-anchor": "end"}, t.toLocaleString("en-US")));
+  if (extra && DATA.budget) svg.append(el("line", {x1: L, x2: W - R, y1: y(DATA.budget), y2: y(DATA.budget), stroke: "var(--ink-2)", "stroke-width": 1.5, "stroke-dasharray": "6 4"}),
+    el("text", {x: L + 8, y: y(DATA.budget) - 6}, "Budget " + fmt(DATA.budget)));
+  const line = DATA.steps.map((s, i) => [s, i]).filter(([s]) => s.accepted && s[field] != null);
+  svg.append(el("path", {d: line.map(([s, i], k) => (k ? "L" : "M") + x(i) + " " + y(s[field])).join(""), fill: "none", stroke: "var(--kept)", "stroke-width": 2, "stroke-linejoin": "round"}));
+  const band = (W - L - R) / Math.max(1, n - 1);
+  DATA.steps.forEach((s, i) => {
+    if (i === current) svg.append(el("rect", {x: x(i) - Math.min(16, band / 2), width: Math.min(32, band), y: T, height: height - T - B, rx: 4, fill: "var(--wash)"}));
+    if (extra && s.predicted) svg.append(el("line", {x1: x(i) - 8, x2: x(i) + 8, y1: y(s.predicted), y2: y(s.predicted), stroke: "var(--ink-2)", "stroke-width": 2}));
+    if (s[field] != null) svg.append(el("circle", {cx: x(i), cy: y(s[field]), r: 5, fill: s.accepted ? "var(--kept)" : "var(--surface)", stroke: s.accepted ? "var(--surface)" : "var(--ink-2)", "stroke-width": 2}));
+    if (s.returned && s[field] != null && extra) svg.append(el("text", {x: x(i) + (i === n - 1 ? 10 : 0), y: y(s[field]) + (i === n - 1 ? 4 : 22), "text-anchor": i === n - 1 ? "start" : "middle", class: "strong"}, "Returned"));
+    svg.append(el("text", {x: x(i), y: height - 6, "text-anchor": "middle", class: i === current ? "strong" : null}, i));
+    const hit = el("rect", {x: x(i) - band / 2, width: band, y: 0, height, fill: "transparent", style: "cursor:pointer", tabindex: extra ? 0 : null, role: "button", "aria-label": `Step ${i}: ${title(s)}, ${fmt(s[field])}`});
+    const show = e => tip(e, `Step ${i}: ${title(s)}`, [["kept", fmt(s.peak) + " MiB", "peak"], ...(s.predicted ? [["ink-2", fmt(s.predicted) + " MiB", "predicted"]] : []),
+      ...(s.ms ? [[null, fmt(s.ms) + " ms", "per step"]] : []), ...(DATA.budget ? [["ink-2", fmt(DATA.budget) + " MiB", "budget"]] : [])]);
+    hit.addEventListener("pointermove", show); hit.addEventListener("focus", show);
+    hit.addEventListener("pointerleave", hideTip); hit.addEventListener("blur", hideTip);
+    hit.addEventListener("click", () => select(i));
+    hit.addEventListener("keydown", e => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); select(i); } });
+    svg.append(hit);
+  });
+  box.replaceChildren(svg);
+}
+
+const under = (i, top) => { while (i > top) i = tree[i][2]; return i === top; };
+// when a module runs: [from, to] in the forward pass, and in the backward pass
+function windows(c, module) {
+  return [[0], [1, 2]].map(kinds => {
+    const at = c.x.filter((_, i) => kinds.includes(c.doing[i]) && under(c.module[i], module));
+    return at.length ? [at[0], at[at.length - 1]] : null;
+  }).filter(Boolean);
+}
+function memoryChart(box, s, max) {
+  if (!s.curve) { box.replaceChildren(el("p", {class: "quiet"}, "No recording for this step.")); return; }
+  const c = s.curve, W = box.clientWidth, H = 280, L = 52, R = 8, T = 22, B = 24;
+  const x = v => L + (W - L - R) * v, y = v => T + (H - T - B) * (1 - v / max);
+  const svg = el("svg", {height: H, viewBox: `0 0 ${W} ${H}`, tabindex: 0, role: "img", "aria-label": `Memory during one step; peak ${fmt(s.peak)} MiB`});
+  for (const t of ticks(max, 5)) svg.append(el("line", {x1: L, x2: W - R, y1: y(t), y2: y(t), stroke: "var(--grid)"}),
+    el("text", {x: L - 8, y: y(t) + 4, "text-anchor": "end"}, t.toLocaleString("en-US")));
+  let low = c.x.map(() => 0);
+  for (const [k] of KINDS) {
+    const high = low.map((v, i) => v + c[k][i]);
+    svg.append(el("path", {fill: `var(--${k})`, d: high.map((v, i) => (i ? "L" : "M") + x(c.x[i]) + " " + y(v)).join("") +
+      low.map((v, i) => "L" + x(c.x[i]) + " " + y(v)).reverse().join("") + "Z"}));
+    low = high;
+  }
+  if (marked != null) for (const [a, b] of windows(c, marked))
+    svg.append(el("rect", {x: x(a), width: Math.max(3, x(b) - x(a)), y: T, height: H - T - B, fill: "var(--ink)", opacity: .14}),
+      el("rect", {x: x(a), width: Math.max(3, x(b) - x(a)), y: T - 3, height: 3, fill: "var(--ink)"}));
+  svg.append(el("line", {x1: x(.5), x2: x(.5), y1: T, y2: H - B, stroke: "var(--axis)"}));
+  svg.append(el("text", {x: x(.25), y: H - 6, "text-anchor": "middle"}, "Forward"), el("text", {x: x(.725), y: H - 6, "text-anchor": "middle"}, "Backward"));
+  const px = x(c.x[c.peak]), py = y(low[c.peak]);
+  svg.append(el("circle", {cx: px, cy: py, r: 5, fill: "var(--ink)", stroke: "var(--surface)", "stroke-width": 2}),
+    el("text", {x: px + (px > W * .7 ? -9 : 9), y: py - 5, "text-anchor": px > W * .7 ? "end" : "start", class: "strong"}, `Peak ${fmt(s.peak ?? low[c.peak])}`));
+  const cross = el("line", {y1: T, y2: H - B, stroke: "var(--ink)", visibility: "hidden"});
+  svg.append(cross);
+  let at = c.peak;
+  const show = e => {
+    cross.setAttribute("x1", x(c.x[at])); cross.setAttribute("x2", x(c.x[at])); cross.setAttribute("visibility", "visible");
+    tip(e, `${DOING[c.doing[at]]}${c.doing[at] === 3 ? "" : ": " + (tree[c.module[at]][0] || "the model itself")}`,
+      [[null, fmt(low[at]) + " MiB", "in total"], ...[...KINDS].reverse().map(([k, name]) => [k, fmt(c[k][at]), name.toLowerCase()])]);
+  };
+  svg.addEventListener("pointermove", e => {
+    const v = (e.clientX - svg.getBoundingClientRect().left - L) / (W - L - R);
+    at = c.x.reduce((best, u, i) => Math.abs(u - v) < Math.abs(c.x[best] - v) ? i : best, 0);
+    show(e);
+  });
+  const hide = () => { hideTip(); cross.setAttribute("visibility", "hidden"); };
+  svg.addEventListener("pointerleave", hide); svg.addEventListener("blur", hide); svg.addEventListener("focus", show);
+  svg.addEventListener("keydown", e => {
+    if (e.key === "Enter") return mark(c.module[at], true);
+    const d = {ArrowLeft: -1, ArrowRight: 1}[e.key];
+    if (d) { e.preventDefault(); at = Math.min(c.x.length - 1, Math.max(0, at + d)); show(e); }
+  });
+  svg.addEventListener("click", () => mark(c.module[at], true));
+  box.replaceChildren(svg);
+}
+function memory() {
+  const s = DATA.steps[current], peaks = [original, s].filter(v => v.curve).map(v => Math.max(...v.curve.x.map((_, i) => KINDS.reduce((t, [k]) => t + v.curve[k][i], 0))));
+  const max = Math.max(...peaks) * 1.06;
+  $("after-title").textContent = current ? `Step ${current}: ${title(s)}` : "Select a later step to compare";
+  memoryChart($("before"), original, max);
+  if (current) memoryChart($("after"), s, max); else $("after").replaceChildren();
+  const cell = (v, k) => v.curve ? fmt(v.curve[k][v.curve.peak]) : "–";
+  const when = v => v.curve ? `${DOING[v.curve.doing[v.curve.peak]].toLowerCase()} ${tree[v.curve.module[v.curve.peak]][0]}` : "–";
+  $("at-peak").replaceChildren(
+    el("tr", {}, el("th", {}, ""), el("th", {class: "n"}, "Original"), current ? el("th", {class: "n"}, `Step ${current}`) : null),
+    ...[...KINDS].reverse().map(([k, name]) => el("tr", {}, el("td", {}, name), el("td", {class: "n"}, cell(original, k)), current ? el("td", {class: "n"}, cell(s, k)) : null)),
+    el("tr", {}, el("td", {}, "Reached during"), el("td", {class: "n"}, when(original)), current ? el("td", {class: "n"}, when(s)) : null));
+}
+
+// neighbours of one class with the same rewrites and no difference worth a row are shown as one
+function rows(parent) {
+  const s = DATA.steps[current], tags = i => s.rewrites.filter(r => r[1] === tree[i][0]).map(r => r[0]).join();
+  const inside = i => s.rewrites.filter(r => r[1].startsWith(tree[i][0] + ".")).map(r => r[0] + r[1].slice(tree[i][0].length)).join();
+  const out = [];
+  for (const i of children[parent]) {
+    const last = out[out.length - 1], j = last && last[0];
+    if (last && tree[j][1] === tree[i][1] && tags(j) === tags(i) && inside(j) === inside(i) && children[j].length === children[i].length) last.push(i);
+    else out.push([i]);
+  }
+  return out.flatMap(g => g.length < 4 ? g.map(i => [i]) : [g]);
+}
+function drawTree() {
+  const s = DATA.steps[current], total = (original.modules || {})[0]?.[0] || 1, body = el("tbody");
+  const sum = (v, g, k) => v.modules ? g.reduce((t, i) => k === 2 ? Math.max(t, v.modules[i]?.[2] || 0) : t + (v.modules[i]?.[k] || 0), 0) : null;
+  const add = (g, depth) => {
+    const [i] = g, group = g.length > 1, id = group ? "g" + i : i, kids = group ? g.map(k => [k]) : rows(i);
+    const short = k => { const p = tree[k][0], up = tree[k][2] >= 0 ? tree[tree[k][2]][0] : ""; return !p ? "the model" : up && p.startsWith(up + ".") ? p.slice(up.length + 1) : p; };
+    const name = group ? `${short(i)} … ${short(g[g.length - 1])}` : short(i), row = el("tr", {tabindex: 0, class: !group && marked === i ? "on" : null, "data-i": i});
+    const toggle = el("button", {tabindex: -1, "aria-label": "Open or close"}, kids.length ? (open.has(id) ? "▾" : "▸") : "");
+    const flip = e => { e?.stopPropagation(); if (!kids.length) return; open.has(id) ? open.delete(id) : open.add(id); drawTree(); };
+    toggle.addEventListener("click", flip);
+    const a = sum(original, g, 0), b = sum(s, g, 0);
+    const deeper = open.has(id) || !tree[i][0] ? 0 : g.reduce((t, k) => t + s.rewrites.filter(r => r[1].startsWith(tree[k][0] + ".")).length, 0);
+    row.append(el("td", {style: `padding-left:${depth * 18}px`}, toggle, el("code", {}, name), " ",
+      el("span", {class: "quiet"}, tree[i][1] + (group ? ` × ${g.length}` : "")), ...[...new Set(s.rewrites.filter(r => r[1] === tree[i][0]).map(r => r[0]))].map(t => el("span", {class: "tag"}, t)),
+      deeper ? el("span", {class: "quiet"}, `, ${plural(deeper, "rewrite")} inside`) : null));
+    const bar = (v, color) => el("div", {style: `width:${100 * Math.min(1, (v || 0) / total)}%;background:var(--${color})`});
+    row.append(el("td", {class: "pair"}, bar(a, "state"), current ? bar(b, "kept") : null), el("td", {class: "n"}, fmt(a)));
+    if (current) row.append(el("td", {class: "n"}, fmt(b)));
+    row.append(el("td", {class: "n"}, fmt(sum(s, g, 1))), el("td", {class: "n"}, fmt(sum(original, g, 2))));
+    if (current) row.append(el("td", {class: "n"}, fmt(sum(s, g, 2))));
+    row.append(el("td", {class: "n"}, tree[i][3] == null ? "–" : g.reduce((t, k) => t + (tree[k][3] || 0), 0).toFixed(1)));
+    row.addEventListener("click", () => group ? flip() : mark(marked === i ? null : i));
+    row.addEventListener("keydown", e => {
+      if (e.key === "Enter") group ? flip() : mark(marked === i ? null : i);
+      if (e.key === "ArrowRight" && !open.has(id) || e.key === "ArrowLeft" && open.has(id)) { flip(); }
+    });
+    body.append(row);
+    if (open.has(id)) for (const k of kids) add(k, depth + 1);
+  };
+  add([0], 0);
+  const h = t => el("th", {class: "n"}, t), over = (t, n) => el("th", {colspan: n, class: n > 1 ? "over" : "n over"}, t), two = current ? 2 : 1;
+  const now = current ? h(`Step ${current}`) : null;
+  $("tree").replaceChildren(el("thead", {}, el("tr", {}, el("th", {class: "over"}), over("Kept for the backward pass, MiB", two + 2), over("Temporary, MiB", two), over("Forward, ms", 1)),
+    el("tr", {}, el("th", {}, "Module"), el("th", {}, current ? `Original (gray), step ${current} (blue)` : ""), h("Original"), now, h("Held at the peak"),
+      h("Original"), now && now.cloneNode(true), h("Original"))), body);
+}
+function mark(i, reveal) {
+  marked = i;
+  if (reveal && i != null) {
+    for (let k = i; k >= 0; k = tree[k][2]) {
+      if (k !== i) open.add(k);
+      if (tree[k][2] >= 0) for (const g of rows(tree[k][2])) if (g.length > 1 && g.includes(k)) open.add("g" + g[0]);
+    }
+  }
+  memory(); drawTree();
+  if (reveal) document.querySelector("#tree tr.on")?.scrollIntoView({block: "center", behavior: "smooth"});
+}
+
+function glossary() {
+  const used = [...new Set(DATA.steps.flatMap(s => [...s.rewrites, ...s.added].map(r => r[0].split(":")[0])))];
+  $("glossary").replaceChildren(...used.flatMap(u => [el("dt", {}, u === "chunked" ? "chunked:N" : u),
+    el("dd", {}, REWRITES[u] || "A kernel replacement listed in KERNELS in the model file.")]));
+}
+function stepTable() {
+  $("steps").replaceChildren(el("thead", {}, el("tr", {}, el("th", {class: "n"}, "Step"), el("th", {class: "n"}, "Peak, MiB"), el("th", {class: "n"}, "Predicted"),
+    el("th", {class: "n"}, "ms per step"), el("th", {}, "What happened"), el("th", {}, "Program"))),
+    el("tbody", {}, ...DATA.steps.map((s, i) => {
+      const r = el("tr", {tabindex: 0, class: i === current ? "on" : null}, el("td", {class: "n"}, i), el("td", {class: "n"}, fmt(s.peak)), el("td", {class: "n"}, fmt(s.predicted)),
+        el("td", {class: "n"}, fmt(s.ms)), el("td", {}, story(s)), el("td", {class: "file"}, el("code", {}, s.program.split("/").pop())));
+      r.addEventListener("click", () => select(i));
+      r.addEventListener("keydown", e => { if (e.key === "Enter") select(i); });
+      return r;
+    })));
+}
+function draw() {
+  const s = DATA.steps[current];
+  searchChart($("peaks"), "peak", 240, true);
+  searchChart($("times"), "ms", 120, false);
+  $("prev").disabled = current === 0; $("next").disabled = current === DATA.steps.length - 1;
+  $("step-title").textContent = `Step ${current} of ${DATA.steps.length - 1}: ${title(s)}`;
+  $("step-numbers").textContent = `${fmt(s.peak)} MiB${s.ms ? `, ${fmt(s.ms)} ms per step` : ""}`;
+  $("step-text").replaceChildren(story(s), el("br"), el("code", {class: "quiet"}, s.program));
+  memory(); drawTree(); stepTable();
+}
+function select(i) { current = i; hideTip(); history.replaceState(null, "", "#step=" + i); draw(); }
+
+$("prev").addEventListener("click", () => select(current - 1));
+$("next").addEventListener("click", () => select(current + 1));
+$("expand").addEventListener("click", () => { tree.forEach((_, i) => { open.add(i); open.add("g" + i); }); drawTree(); });
+$("collapse").addEventListener("click", () => { open.clear(); drawTree(); });
+const wanted = new URLSearchParams(location.hash.slice(1));
+if (wanted.has("step")) current = Math.min(DATA.steps.length - 1, Math.max(0, +wanted.get("step") || 0));
+for (let i = 0; i != null; i = children[i].length === 1 ? children[i][0] : null) open.add(i);
+header(); searchLegend(); glossary();
+$("memory-legend").replaceChildren(...[...KINDS].reverse().map(([k, name]) => key("", k, name)));
+draw();
+if (wanted.has("module")) mark(Math.max(0, tree.findIndex(r => r[0] === wanted.get("module"))), true);
+let wait; addEventListener("resize", () => { clearTimeout(wait); wait = setTimeout(draw, 100); });
+</script>
+</body>
+</html>

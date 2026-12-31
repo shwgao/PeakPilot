@@ -1,0 +1,477 @@
+# SPDX-License-Identifier: MIT
+# Adapted from https://github.com/lucidrains/enformer-pytorch. See THIRD_PARTY_NOTICES.md.
+# MIT License
+#
+# Copyright (c) 2021 Phil Wang
+# Copyright (c) 2025 PEAKTRAGE Contributors
+#
+# Permission is hereby granted, free of charge, to any person obtaining a copy
+# of this software and associated documentation files (the "Software"), to deal
+# in the Software without restriction, including without limitation the rights
+# to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+# copies of the Software, and to permit persons to whom the Software is
+# furnished to do so, subject to the following conditions:
+#
+# The above copyright notice and this permission notice shall be included in all
+# copies or substantial portions of the Software.
+#
+# THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+# IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+# FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+# AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+# LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+# OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+# SOFTWARE.
+
+import math
+import torch
+from torch import nn, einsum
+import torch.nn.functional as F
+import torch.distributed as dist
+from einops import rearrange
+from einops.layers.torch import Rearrange
+
+
+def pearson_corr_coef(x, y, dim = 1, reduce_dims = (-1,)):
+    x_centered = x - x.mean(dim = dim, keepdim = True)
+    y_centered = y - y.mean(dim = dim, keepdim = True)
+    return F.cosine_similarity(x_centered, y_centered, dim = dim).mean(dim = reduce_dims)
+
+
+def poisson_loss(pred, target):
+    return (pred - target * log(pred)).mean()
+
+
+def log(t, eps = 1e-20):
+    return torch.log(t.clamp(min = eps))
+
+
+class Model(nn.Module):
+    def __init__(
+        self,
+        dim = 1536,
+        depth = 11,
+        heads = 8,
+        output_heads = dict(human = 5313),
+        target_length = 896,
+        attn_dim_key = 64,
+        dropout_rate = 0.4,
+        attn_dropout = 0.05,
+        pos_dropout = 0.01,
+        num_downsamples = 7,
+        dim_divisible_by = 128,
+    ):
+        super().__init__()
+        self.dim = dim
+        half_dim = self.dim // 2
+        twice_dim = self.dim * 2
+        self.depth = depth
+        self.heads = heads
+        self.output_heads = output_heads
+        self.target_length = target_length
+        self.attn_dim_key = attn_dim_key
+        self.dropout_rate = dropout_rate
+        self.attn_dropout = attn_dropout
+        self.pos_dropout = pos_dropout
+        self.num_downsamples = num_downsamples
+        self.dim_divisible_by = dim_divisible_by
+
+        # create stem
+
+        self.stem = nn.Sequential(
+            nn.Conv1d(4, half_dim, 15, padding = 7),
+            Residual(ConvBlock(half_dim)),
+            AttentionPool(half_dim, pool_size = 2)
+        )
+
+        # self.stem = Stem(half_dim, pool_size = 2)
+
+        # create conv tower
+
+        filter_list = exponential_linspace_int(half_dim, self.dim, num = (self.num_downsamples - 1), divisible_by = self.dim_divisible_by)
+        filter_list = [half_dim, *filter_list]
+
+        conv_layers = []
+        for dim_in, dim_out in zip(filter_list[:-1], filter_list[1:]):
+            conv_layers.append(nn.Sequential(
+                ConvBlock(dim_in, dim_out, kernel_size = 5),
+                Residual(ConvBlock(dim_out, dim_out, 1)),
+                AttentionPool(dim_out, pool_size = 2)
+            ))
+
+        self.conv_tower = nn.Sequential(*conv_layers)
+
+        transformer = []
+        for _ in range(self.depth):
+            transformer.append(nn.Sequential(
+                Residual(nn.Sequential(
+                    nn.LayerNorm(self.dim),
+                    Attention(
+                        self.dim,
+                        heads = self.heads,
+                        dim_key = self.attn_dim_key,
+                        dim_value = self.dim // self.heads,
+                        dropout = self.attn_dropout,
+                        pos_dropout = self.pos_dropout,
+                        num_rel_pos_features = self.dim // self.heads,
+                    ),
+                    nn.Dropout(self.dropout_rate)
+                )),
+                Residual(nn.Sequential(
+                    nn.LayerNorm(self.dim),
+                    nn.Linear(self.dim, self.dim * 2),
+                    nn.Dropout(self.dropout_rate),
+                    nn.ReLU(),
+                    nn.Linear(self.dim * 2, self.dim),
+                    nn.Dropout(self.dropout_rate)
+                ))
+            ))
+
+        self.transformer = nn.Sequential(*transformer)
+
+        # target cropping
+
+        self.crop_final = TargetLengthCrop(self.target_length)
+
+        # final pointwise
+
+        self.final_pointwise = nn.Sequential(
+            Rearrange('b n d -> b d n'),
+            ConvBlock(filter_list[-1], twice_dim, 1),
+            Rearrange('b d n -> b n d'),
+            nn.Dropout(self.dropout_rate / 8),
+            GELU()
+        )
+
+        # create trunk sequential module
+
+        self._trunk = nn.Sequential(
+            Rearrange('b n d -> b d n'),
+            self.stem,
+            self.conv_tower,
+            Rearrange('b d n -> b n d'),
+            self.transformer,
+            self.crop_final,
+            self.final_pointwise
+        )
+
+        # create output heads
+
+        self.add_heads(**self.output_heads)
+
+
+    def add_heads(self, **kwargs):
+        self.output_heads = kwargs
+
+        self._heads = nn.ModuleDict(map_values(lambda features: nn.Sequential(
+            nn.Linear(self.dim * 2, features),
+            nn.Softplus()
+        ), kwargs))
+
+    def set_target_length(self, target_length):
+        crop_module = self._trunk[-2]
+        crop_module.target_length = target_length
+
+    def forward(self, inputs):
+        """Return human-track Poisson loss in training and predictions in evaluation."""
+        sequence, target = inputs
+        features = self._trunk(seq_indices_to_one_hot(sequence))
+        prediction = self._heads["human"](features)
+        if not self.training:
+            return prediction
+        if target.shape != prediction.shape:
+            raise ValueError("Unexpected human target shape")
+        return poisson_loss(prediction, target)
+
+
+def map_values(fn, d):
+    return {key: fn(values) for key, values in d.items()}
+
+def exponential_linspace_int(start, end, num, divisible_by = 1):
+    def _round(x):
+        return int(round(x / divisible_by) * divisible_by)
+
+    base = math.exp(math.log(end / start) / (num - 1))
+    return [_round(start * base**i) for i in range(num)]
+
+def seq_indices_to_one_hot(t, padding = -1):
+    is_padding = t == padding
+    t = t.clamp(min = 0)
+    one_hot = F.one_hot(t, num_classes = 5)
+    out = one_hot[..., :4].float()
+    out = out.masked_fill(is_padding[..., None], 0.25)
+    return out
+
+def exists(val):
+    return val is not None
+
+def default(val, d):
+    return val if exists(val) else d
+
+def MaybeSyncBatchnorm(is_distributed = None):
+    is_distributed = default(is_distributed, dist.is_initialized() and dist.get_world_size() > 1)
+    return nn.SyncBatchNorm if is_distributed else nn.BatchNorm1d
+
+class Residual(nn.Module):
+    def __init__(self, fn):
+        super().__init__()
+        self.fn = fn
+
+    def forward(self, x, **kwargs):
+        return self.fn(x, **kwargs) + x
+
+class GELU(nn.Module):
+    def forward(self, x):
+        return torch.sigmoid(1.702 * x) * x
+
+class AttentionPool(nn.Module):
+    def __init__(self, dim, pool_size = 2):
+        super().__init__()
+        self.pool_size = pool_size
+        self.pool_fn = Rearrange('b d (n p) -> b d n p', p = pool_size)
+
+        self.to_attn_logits = nn.Conv2d(dim, dim, 1, bias = False)
+
+        nn.init.dirac_(self.to_attn_logits.weight)
+
+        with torch.no_grad():
+            self.to_attn_logits.weight.mul_(2)
+
+    def forward(self, x):
+        b, _, n = x.shape
+        remainder = n % self.pool_size
+        needs_padding = remainder > 0
+
+        if needs_padding:
+            x = F.pad(x, (0, remainder), value = 0)
+            mask = torch.zeros((b, 1, n), dtype = torch.bool, device = x.device)
+            mask = F.pad(mask, (0, remainder), value = True)
+
+        x = self.pool_fn(x)
+
+        logits = self.to_attn_logits(x)
+
+        if needs_padding:
+            mask_value = -torch.finfo(logits.dtype).max
+            logits = logits.masked_fill(self.pool_fn(mask), mask_value)
+
+        attn = logits.softmax(dim = -1)
+
+        out = (x * attn).sum(dim = -1)
+
+        return out
+
+class TargetLengthCrop(nn.Module):
+    def __init__(self, target_length):
+        super().__init__()
+        self.target_length = target_length
+
+    def forward(self, x):
+        seq_len, target_len = x.shape[-2], self.target_length
+
+        if target_len == -1:
+            return x
+
+        if seq_len < target_len:
+            raise ValueError(f'sequence length {seq_len} is less than target length {target_len}')
+
+        start = (seq_len - target_len) // 2
+        return x[:, start:start + target_len]
+
+def ConvBlock(dim, dim_out = None, kernel_size = 1, is_distributed = None):
+    batchnorm_klass = MaybeSyncBatchnorm(is_distributed = is_distributed)
+
+    return nn.Sequential(
+        batchnorm_klass(dim),
+        GELU(),
+        nn.Conv1d(dim, default(dim_out, dim), kernel_size, padding = kernel_size // 2)
+    )
+
+def get_positional_features_exponential(positions, features, seq_len, min_half_life = 3., dtype = torch.float):
+    max_range = math.log(seq_len) / math.log(2.)
+    half_life = 2 ** torch.linspace(min_half_life, max_range, features, device = positions.device)
+    half_life = half_life[None, ...]
+    positions = positions.abs()[..., None]
+    return torch.exp(-math.log(2.) / half_life * positions)
+
+def get_positional_features_central_mask(positions, features, seq_len, dtype = torch.float):
+    center_widths = 2 ** torch.arange(1, features + 1, device = positions.device).to(dtype)
+    center_widths = center_widths - 1
+    return (center_widths[None, ...] > positions.abs()[..., None]).to(dtype)
+
+def gamma_pdf(x, concentration, rate):
+    log_unnormalized_prob = torch.xlogy(concentration - 1., x) - rate * x
+    log_normalization = (torch.lgamma(concentration) - concentration * torch.log(rate))
+    return torch.exp(log_unnormalized_prob - log_normalization)
+
+def get_positional_features_gamma(positions, features, seq_len, stddev = None, start_mean = None, eps = 1e-8, dtype = torch.float):
+    if not exists(stddev):
+        stddev = seq_len / (2 * features)
+
+    if not exists(start_mean):
+        start_mean = seq_len / features
+
+    mean = torch.linspace(start_mean, seq_len, features, device = positions.device)
+
+    mean = mean[None, ...]
+    concentration = (mean / stddev) ** 2
+    rate = mean / stddev ** 2
+
+    probabilities = gamma_pdf(positions.to(dtype).abs()[..., None], concentration, rate)
+    probabilities = probabilities + eps
+    outputs = probabilities / torch.amax(probabilities, dim = -1, keepdim = True)
+    return outputs
+
+def get_positional_embed(seq_len, feature_size, device, dtype = torch.float):
+    distances = torch.arange(-seq_len + 1, seq_len, device = device)
+
+
+    feature_functions = [
+        get_positional_features_exponential,
+        get_positional_features_central_mask,
+        get_positional_features_gamma
+    ]
+
+    num_components = len(feature_functions) * 2
+
+    if (feature_size % num_components) != 0:
+        raise ValueError(f'feature size is not divisible by number of components ({num_components})')
+
+    num_basis_per_class = feature_size // num_components
+
+    embeddings = []
+    for fn in feature_functions:
+        embeddings.append(fn(distances, num_basis_per_class, seq_len, dtype = dtype))
+
+    embeddings = torch.cat(embeddings, dim = -1)
+    embeddings = torch.cat((embeddings, torch.sign(distances)[..., None] * embeddings), dim = -1)
+    return embeddings.to(dtype)
+
+def relative_shift(x):
+    to_pad = torch.zeros_like(x[..., :1])
+    x = torch.cat((to_pad, x), dim = -1)
+    _, h, t1, t2 = x.shape
+    x = x.reshape(-1, h, t2, t1)
+    x = x[:, :, 1:, :]
+    x = x.reshape(-1, h, t1, t2 - 1)
+    return x[..., :((t2 + 1) // 2)]
+
+# attention classes
+
+class Attention(nn.Module):
+    def __init__(
+        self,
+        dim,
+        *,
+        num_rel_pos_features,
+        heads = 8,
+        dim_key = 64,
+        dim_value = 64,
+        dropout = 0.,
+        pos_dropout = 0.,
+    ):
+        super().__init__()
+        self.scale = dim_key ** -0.5
+        self.heads = heads
+
+        self.to_q = nn.Linear(dim, dim_key * heads, bias = False)
+        self.to_k = nn.Linear(dim, dim_key * heads, bias = False)
+        self.to_v = nn.Linear(dim, dim_value * heads, bias = False)
+
+        self.to_out = nn.Linear(dim_value * heads, dim)
+        nn.init.zeros_(self.to_out.weight)
+        nn.init.zeros_(self.to_out.bias)
+
+        # relative positional encoding
+
+        self.num_rel_pos_features = num_rel_pos_features
+
+        self.to_rel_k = nn.Linear(num_rel_pos_features, dim_key * heads, bias = False)
+        self.rel_content_bias = nn.Parameter(torch.randn(1, heads, 1, dim_key))
+        self.rel_pos_bias = nn.Parameter(torch.randn(1, heads, 1, dim_key))
+
+        # dropouts
+
+        self.pos_dropout = nn.Dropout(pos_dropout)
+        self.attn_dropout = nn.Dropout(dropout)
+
+
+
+    def forward(self, x):
+        n, h, device = x.shape[-2], self.heads, x.device
+
+        q = self.to_q(x)
+        k = self.to_k(x)
+        v = self.to_v(x)
+
+        q, k, v = map(lambda t: rearrange(t, 'b n (h d) -> b h n d', h = h), (q, k, v))
+
+        q = q * self.scale
+
+        content_logits = einsum('b h i d, b h j d -> b h i j', q + self.rel_content_bias, k)
+
+        positions = get_positional_embed(n, self.num_rel_pos_features, device, dtype=self.to_rel_k.weight.dtype)
+        rel_k = self.to_rel_k(self.pos_dropout(positions))
+
+        rel_k = rearrange(rel_k, 'n (h d) -> h n d', h = h)
+        rel_logits = einsum('b h i d, h j d -> b h i j', q + self.rel_pos_bias, rel_k)
+        rel_logits = relative_shift(rel_logits)
+
+        logits = content_logits + rel_logits
+        attn = logits.softmax(dim = -1)
+        attn = self.attn_dropout(attn)
+
+        out = einsum('b h i j, b h j d -> b h i d', attn, v)
+        out = rearrange(out, 'b h n d -> b n (h d)')
+        return self.to_out(out)
+
+# main class
+class Stem(nn.Module):
+    def __init__(self, dim, pool_size = 2):
+        super().__init__()
+        self.conv = nn.Conv1d(4, dim, 15, padding = 7)
+        self.conv_block_batchnorm_klass = nn.BatchNorm1d(dim)
+        self.conv_block_gelu = GELU()
+        self.conv_block_conv = nn.Conv1d(dim, dim, 1, padding = 0)
+        self.attention_pool = AttentionPool(dim, pool_size = pool_size)
+
+    def forward(self, x):
+        x = self.conv(x)
+        x1 = self.conv_block_batchnorm_klass(x)
+        x1 = self.conv_block_gelu(x1)
+        x1 = self.conv_block_conv(x1)
+        x += x1
+        x = self.attention_pool(x)
+        return x
+
+
+# ---- what PeakPilot reads from this file ----
+
+# Limit the validation horizon for this large, stochastic example.
+CHECK_STEPS = 25
+
+
+def get_model():
+    model = Model(
+        dim = 1536,
+        depth = 11,
+        heads = 8,
+        output_heads = dict(human = 5313),
+        target_length = 200,
+    )
+
+    return model
+
+
+def get_inputs(batch_size):
+    seq = torch.randint(0, 5, (batch_size, 196_608))
+    target = torch.rand(batch_size, 200, 5313)
+    inputs = (seq, target)
+    batch_index = [0, 1]
+    is_batched = True
+    return inputs, batch_index, is_batched
+
+
+def get_loss(output):
+    """The training forward already returns the Poisson loss."""
+    return output
