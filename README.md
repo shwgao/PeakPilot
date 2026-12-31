@@ -6,7 +6,7 @@ memory and step time, then compares the chosen program with your original model.
 A search can return the original unchanged, miss a budget, or reject every rewrite.
 
 **Start here** · [User guide](docs/USER_GUIDE.md) · [Illustrated tutorial](docs/TUTORIAL.md) ·
-[Example report](docs/example-report.html) · [Contributing](CONTRIBUTING.md)
+[Validation results](docs/VALIDATION.md) · [Contributing](CONTRIBUTING.md)
 
 ![A previous ClimaX run showing allocated memory before and after optimization](docs/images/memory-step-4.png)
 
@@ -49,7 +49,7 @@ python -m peaktriage optimize examples/tiny.py --batch-size 8 --max-trials 2 --c
 python -m peaktriage show runs/tiny/max-trials-2-final-contract-steps-3 --all
 ```
 
-Open `report.html` in the result folder. Three steps exercise the workflow.
+Open `report.html` in the result folder or download the [small example report](docs/reports/tiny-v100.html). Three steps exercise the workflow.
 For a training decision, rerun without `--check-steps 3` and verify on representative
 batches. Read the **full check** line before using a rewritten program. A failed check
 returns a nonzero status. If a budget is missed, the CLI says `NOT met` and can still
@@ -67,9 +67,16 @@ asks for the fastest validated program within 60% of the original peak. Use
 `--budget-mib 24000` for a fixed limit. Omit the budget to search for a low peak.
 The search samples candidates and can give different results across devices and runs.
 
-The [tutorial](docs/TUTORIAL.md) and bundled HTML show earlier H100 runs. Those used
-a squared scalar loss for ClimaX and a trunk-only Enformer. Their numbers describe
-the archived examples. They do not benchmark the training objectives above.
+On one NVIDIA H200 we measured the following results using the commands above.
+
+| Model and offline report | Peak memory, MiB | Step time, ms | Full check |
+|---|---:|---:|---|
+| [ClimaX](docs/reports/climax-h200.html) | 40,695.2 → 23,562.4 | 850.6 → 963.5 | Passed, 100 steps |
+| [Enformer](docs/reports/enformer-h200.html) | 41,564.2 → 16,158.9 | 984.8 → 1,093.7 | Passed, 25 steps |
+
+Read the [validation notes](docs/VALIDATION.md) for hardware, settings and tolerances.
+The [tutorial](docs/TUTORIAL.md) and [archived report](docs/example-report.html) show
+earlier H100 runs with a squared scalar loss for ClimaX and a trunk-only Enformer.
 
 ## Use your own model
 

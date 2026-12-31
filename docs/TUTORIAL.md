@@ -3,7 +3,7 @@
 > **Archived H100 examples.** The report and images use earlier workloads. ClimaX squared
 > its scalar loss and Enformer measured the trunk. The current files train with a fixed
 > latitude grid and a human prediction head, respectively. The diagrams explain the
-> search, and the numbers apply only to the runs shown.
+> search, and the numbers apply only to the runs shown. See [validation results](VALIDATION.md) for the current examples.
 
 This tutorial follows one real run on [ClimaX](../examples/climax.py), from the first measurement to the
 returned program. You will see where the peak comes from, which module causes it, and what each rewrite
